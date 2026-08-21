@@ -1,0 +1,80 @@
+# SAM3 LoRA - TUNED for RTX PRO 5000 Blackwell Laptop 24GB + 48 WSIs (96 crops)
+# Optimized for: 76 train / 10 valid / 10 test, 1024x1024, Windows + Spyder
+
+model:
+  name: "facebook/sam3"
+  cache_dir: null
+
+lora:
+  rank: 8                    # was 32 -> 8 for 48 WSIs to avoid overfit + OOM. 24GB can do 16, but 8 generalizes better
+  alpha: 16                  # 2x rank
+  dropout: 0.1
+
+  target_modules:
+    - "q_proj"
+    - "k_proj"
+    - "v_proj"
+    - "out_proj"
+    - "qkv"
+    - "proj"
+    - "fc1"
+    - "fc2"
+    - "c_fc"
+    - "c_proj"
+    - "linear1"
+    - "linear2"
+
+  apply_to_vision_encoder: true
+  apply_to_text_encoder: false   # FROZEN - critical for pathology
+  apply_to_geometry_encoder: true
+  apply_to_detr_encoder: true
+  apply_to_detr_decoder: true
+  apply_to_mask_decoder: true
+
+training:
+  # put double backslashed '\\' at Windows-Path, otherwise the terminal would throw this error : 
+    # "found unknown escape character"
+  data_dir: "F:\\OneDrive - Uniklinik RWTH Aachen\\dl\\segmentation\\SAM_3\\LoRA\\data\\coco_dataset"  #  must contain train/ valid/ test subfolders
+  batch_size: 1              # was 4 -> 1 mandatory for 1024px on 24GB laptop
+  num_workers: 0             # was 2 -> 0 for Windows/Spyder stability (you have 128GB RAM, but 0 avoids pickle errors)
+
+  # For pathology single-class: generic negatives like "car" are useless and hurt
+  num_negatives: 0           # was 3 -> 0 for kidney tubule
+
+  learning_rate: 2e-5        # was 5e-5 -> lower for 76 images
+  weight_decay: 0.01
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_epsilon: 1e-8
+  max_grad_norm: 1.0
+
+  num_epochs: 50             # was 100 -> 50 enough for 76 images, use best checkpoint
+  warmup_steps: 50           # was 200 -> 50, because total steps ~ 76/8*50 = 475 steps
+  lr_scheduler: "cosine"
+
+  logging_steps: 5           # was 10 -> more frequent for small data
+  eval_steps: 20             # was 100 -> eval every ~2 epochs
+  save_steps: 20
+  save_total_limit: 3        # was 5 -> save disk
+
+  mixed_precision: "bf16"    # Keep bf16 - Blackwell has native bf16, faster than fp16
+  seed: 42
+  gradient_accumulation_steps: 8  # effective batch = 1*8 = 8 (good for 24GB)
+
+output:
+  output_dir: "F:\\temp\\LoRA_output"   # it should not be in OneDrive
+  tb_logging_dir: "F:\\temp\\LoRA_output\\logs"  # tensorboard events.
+  txt_log_file: "F:\\temp\\LoRA_output\\txt_log.log"
+  save_lora_only: true
+  push_to_hub: false
+  hub_model_id: null
+
+evaluation:
+  metric: "iou"
+  save_predictions: false
+  compute_metrics_during_training: true
+
+hardware:
+  device: "cuda"
+  dataloader_pin_memory: true
+  use_compile: false         # false for Windows - compile fails on Win

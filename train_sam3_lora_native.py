@@ -22,6 +22,7 @@ Multi-GPU Training:
 """
 
 import os
+import sys  #  added by me=
 import argparse
 import yaml
 import json
@@ -55,6 +56,31 @@ from lora_layers import LoRAConfig, apply_lora_to_model, save_lora_weights, coun
 from torchvision.transforms import v2
 import pycocotools.mask as mask_utils  # Required for RLE mask decoding in COCO dataset
 from sam3.train.masks_ops import rle_encode  # For encoding masks to RLE format
+
+from torch.utils.tensorboard import SummaryWriter  #  added by me=
+
+#=============================
+#----  added by me=
+
+class CleanLogger:
+    def __init__(self, filename):
+        self.terminal = sys.stdout
+        os.makedirs(os.path.dirname(filename), exist_ok=True)
+        self.log = open(filename, "w", encoding="utf-8", buffering=1)  # "w" clears and starts fresh each run
+        
+    def write(self, message):
+        self.terminal.write(message)         # Keeps '\r' -> single live bar in terminal
+        if '\r' not in message:              # Filters bar updates -> no spam in text file
+            self.log.write(message)
+            
+    def flush(self):
+        self.terminal.flush()
+        self.log.flush()
+        
+    def isatty(self):                        # CRITICAL: Keeps tqdm alive and animated
+        return self.terminal.isatty()
+
+#=============================
 
 # Note: Evaluation modules (mAP, cgF1, NMS) are in validate_sam3_lora.py
 # Training only computes validation loss, following SAM3's approach
@@ -843,7 +869,25 @@ class SAM3TrainerNative:
     def __init__(self, config_path, multi_gpu=False):
         with open(config_path, "r") as f:
             self.config = yaml.safe_load(f)
+        
+        #=================================================
+        #---- added by me= :
+        
+        # --- DYNAMIC YAML PATH FETCHING ---
+        out_dir = self.config.get("output", {}).get("output_dir", "F:/temp/LoRA_output")
+        log_dir = self.config.get("output", {}).get("tb_logging_dir", f"{out_dir}/logs")
+        log_file = self.config.get("output", {}).get("txt_log_file", f"{out_dir}/txt_log.log")
+        
+        os.makedirs(out_dir, exist_ok=True)
+        os.makedirs(log_dir, exist_ok=True)
+        
+        # --- ACTIVATE UNIVERSAL LOGGER & TENSORBOARD ---
+        sys.stdout = CleanLogger(log_file)
+        sys.stderr = sys.stdout  # Captures crash tracebacks directly into your log file too
+        self.tb_writer = SummaryWriter(log_dir=log_dir)
 
+        #=================================================
+        
         # Multi-GPU setup
         self.multi_gpu = multi_gpu
         self.local_rank = 0
@@ -1212,6 +1256,13 @@ class SAM3TrainerNative:
 
                 print_rank0(f"\nEpoch {epoch+1}/{epochs} - Train Loss: {avg_train_loss:.6f}, Val Loss: {avg_val_loss:.6f}")
 
+                #========================================================
+                #---- added by me=
+                self.tb_writer.add_scalar("Loss/train", avg_train_loss, epoch + 1)
+                self.tb_writer.add_scalar("Loss/val", avg_val_loss, epoch + 1)
+
+                #========================================================
+
                 # Save models based on validation loss (only on rank 0)
                 if is_main_process():
                     # Get underlying model from DDP wrapper
@@ -1281,6 +1332,16 @@ class SAM3TrainerNative:
         # Cleanup distributed training
         if self.multi_gpu:
             cleanup_distributed()
+        
+        #===============================================
+        #---- added by me=
+        self.tb_writer.close()
+        # sys.stdout.log is safely closed when the script terminates, 
+        # but you can explicitly close it if desired:
+        if hasattr(sys.stdout, "log"):
+            sys.stdout.log.close()
+        #===============================================
+
 
 def launch_distributed_training(args):
     """Launch training with multiple GPUs using torchrun subprocess."""

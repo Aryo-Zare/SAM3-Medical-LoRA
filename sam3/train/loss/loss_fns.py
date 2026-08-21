@@ -24,6 +24,7 @@ from .mask_sampling import (
     point_sample,
 )
 
+from .medical_losses import medical_tubule_loss  # I added this.
 
 CORE_LOSS_KEY = "core_loss"
 
@@ -590,48 +591,75 @@ class Masks(LossWithWeights):
         )
         self.target_keys.extend(["masks", "is_valid_mask"])
 
+
+    #=============================
+    # annotatd by me
+    #=============================
+    # def _sampled_loss(self, src_masks, target_masks, num_boxes):
+    #     assert len(src_masks.shape) == 3 and len(target_masks.shape) == 3
+    #     src_masks = src_masks[:, None]
+    #     target_masks = target_masks[:, None]
+    #     with torch.no_grad():
+    #         # Sample point_coords
+    #         point_coords = get_uncertain_point_coords_with_randomness(
+    #             src_masks,
+    #             calculate_uncertainty,
+    #             self.num_sample_points,
+    #             self.oversample_ratio,
+    #             self.importance_sample_ratio,
+    #         )
+
+    #         # get GT labels
+    #         sampled_target_masks = point_sample(
+    #             target_masks,
+    #             point_coords,
+    #             align_corners=False,
+    #         ).squeeze(1)
+
+    #     sampled_src_masks = point_sample(
+    #         src_masks,
+    #         point_coords,
+    #         align_corners=False,
+    #     ).squeeze(1)
+
+    #     losses = {
+    #         "loss_mask": sigmoid_focal_loss(
+    #             sampled_src_masks,
+    #             sampled_target_masks,
+    #             num_boxes,
+    #             alpha=self.focal_alpha,
+    #             gamma=self.focal_gamma,
+    #         ),
+    #         "loss_dice": dice_loss(sampled_src_masks, sampled_target_masks, num_boxes),
+    #     }
+    #     # Not needed for backward
+    #     del src_masks
+    #     del target_masks
+
+    #     return losses
+    #=============================
+
+
+    #=============================
+    # added by me.
+    # replaced the above annotated part.
     def _sampled_loss(self, src_masks, target_masks, num_boxes):
         assert len(src_masks.shape) == 3 and len(target_masks.shape) == 3
-        src_masks = src_masks[:, None]
-        target_masks = target_masks[:, None]
-        with torch.no_grad():
-            # Sample point_coords
-            point_coords = get_uncertain_point_coords_with_randomness(
-                src_masks,
-                calculate_uncertainty,
-                self.num_sample_points,
-                self.oversample_ratio,
-                self.importance_sample_ratio,
-            )
-
-            # get GT labels
-            sampled_target_masks = point_sample(
-                target_masks,
-                point_coords,
-                align_corners=False,
-            ).squeeze(1)
-
-        sampled_src_masks = point_sample(
-            src_masks,
-            point_coords,
-            align_corners=False,
-        ).squeeze(1)
-
+        
+        # 4D full grid - this is all clDice needs
+        src_masks_4d = src_masks[:, None]  # [N,1,1024,1024]
+        target_masks_4d = target_masks[:, None].float()
+    
+        # No point sampling needed anymore - saves ~30% VRAM
+        med_loss = medical_tubule_loss(src_masks_4d, target_masks_4d)
+    
         losses = {
-            "loss_mask": sigmoid_focal_loss(
-                sampled_src_masks,
-                sampled_target_masks,
-                num_boxes,
-                alpha=self.focal_alpha,
-                gamma=self.focal_gamma,
-            ),
-            "loss_dice": dice_loss(sampled_src_masks, sampled_target_masks, num_boxes),
+            "loss_mask": med_loss,
+            "loss_dice": med_loss * 0.1,
         }
-        # Not needed for backward
-        del src_masks
-        del target_masks
-
         return losses
+    #=============================
+
 
     def get_loss(self, outputs, targets, indices, num_boxes):
         """Compute the losses related to the masks: the focal loss and the dice loss.
