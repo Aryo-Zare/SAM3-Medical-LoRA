@@ -22,7 +22,7 @@ Multi-GPU Training:
 """
 
 import os
-import sys  #  added by me=
+import sys  #  added by AZ=
 import argparse
 import yaml
 import json
@@ -57,30 +57,51 @@ from torchvision.transforms import v2
 import pycocotools.mask as mask_utils  # Required for RLE mask decoding in COCO dataset
 from sam3.train.masks_ops import rle_encode  # For encoding masks to RLE format
 
-from torch.utils.tensorboard import SummaryWriter  #  added by me=
+from torch.utils.tensorboard import SummaryWriter  #  added by AZ=
 
 #=============================
-#----  added by me=
-
+#---- DUAL-LOGGER FOR WINDOWS & TQDM
+# added by AZ=
+# ==============================================================================
+# Why: Standard Python piping (like PowerShell Tee-Object) breaks the tqdm 
+#      progress bar by replacing carriage returns (\r) with newlines, causing 
+#      massive terminal spam. It also crashes on Windows when printing UTF-8 
+#      emojis (like ✓) unless strictly handled.
+# How: This class intercepts the system's standard output. It prints everything 
+#      natively to the terminal (keeping the bar animated), but filters out the 
+#      '\r' characters before saving to a clean text file.
+# Windows : this is also needed :
+    # 1.	Press Win + R, type intl.cpl and press Enter (opens Region settings).
+    # 2.	Go to the Administrative tab.
+    # 3.	Click Change system locale...
+    # 4.	Check the box Beta: Use Unicode UTF-8 for worldwide language support.
+    # 5.	Click OK → restart your computer when prompted.
+# ==============================================================================
 class CleanLogger:
     def __init__(self, filename):
         self.terminal = sys.stdout
         os.makedirs(os.path.dirname(filename), exist_ok=True)
+        # Force UTF-8 encoding so the '✓' emoji saves to disk without crashing Windows.
+        # "w" ensures we overwrite the log on a fresh run instead of appending endlessly
         self.log = open(filename, "w", encoding="utf-8", buffering=1)  # "w" clears and starts fresh each run
         
     def write(self, message):
+        # 1. Terminal Output: Keep '\r' so the tqdm progress bar animates on a single line
         self.terminal.write(message)         # Keeps '\r' -> single live bar in terminal
+        # 2. File Output: Filter out '\r' to prevent thousands of useless progress bar lines
         if '\r' not in message:              # Filters bar updates -> no spam in text file
             self.log.write(message)
             
     def flush(self):
         self.terminal.flush()
         self.log.flush()
-        
+    
+    # CRITICAL TRICK: tqdm checks if it is writing to a "real" terminal (TTY). 
+        # If we intercept sys.stdout without this function, tqdm thinks it's writing 
+        # to a dumb text file and disables the animation. This keeps the bar alive.
     def isatty(self):                        # CRITICAL: Keeps tqdm alive and animated
         return self.terminal.isatty()
-
-#=============================
+#==================================================================================================
 
 # Note: Evaluation modules (mAP, cgF1, NMS) are in validate_sam3_lora.py
 # Training only computes validation loss, following SAM3's approach
@@ -870,10 +891,17 @@ class SAM3TrainerNative:
         with open(config_path, "r") as f:
             self.config = yaml.safe_load(f)
         
-        #=================================================
-        #---- added by me= :
-        
-        # --- DYNAMIC YAML PATH FETCHING ---
+        #===================================================================================
+        #---- DYNAMIC LOG ROUTING & TENSORBOARD FIX
+        # added by AZ=
+        # ==============================================================================
+        # Why: The original repository had YAML variables for logging, but the author 
+        #      forgot to actually program them into the Python training loop. 
+        # How: We extract the custom paths from the YAML config dynamically. We then 
+        #      activate our CleanLogger and the missing TensorBoard SummaryWriter.
+        # ==============================================================================
+        #---- DYNAMIC YAML PATH FETCHING ----
+        # Fetch user-defined paths from the YAML, with safe fallbacks if they are missing
         out_dir = self.config.get("output", {}).get("output_dir", "F:/temp/LoRA_output")
         log_dir = self.config.get("output", {}).get("tb_logging_dir", f"{out_dir}/logs")
         log_file = self.config.get("output", {}).get("txt_log_file", f"{out_dir}/txt_log.log")
@@ -881,9 +909,13 @@ class SAM3TrainerNative:
         os.makedirs(out_dir, exist_ok=True)
         os.makedirs(log_dir, exist_ok=True)
         
-        # --- ACTIVATE UNIVERSAL LOGGER & TENSORBOARD ---
+        #---- ACTIVATE UNIVERSAL LOGGER & TENSORBOARD 
+        # Reroute standard print() statements to our custom dual-logger
         sys.stdout = CleanLogger(log_file)
+        # Pro-Tip: Rerouting stderr means if PyTorch crashes with a CUDA OutOfMemory 
+        # error overnight, the exact traceback gets saved to our text file!
         sys.stderr = sys.stdout  # Captures crash tracebacks directly into your log file too
+        # Initialize the TensorBoard writer that the original author forgot
         self.tb_writer = SummaryWriter(log_dir=log_dir)
 
         #=================================================
@@ -1256,12 +1288,19 @@ class SAM3TrainerNative:
 
                 print_rank0(f"\nEpoch {epoch+1}/{epochs} - Train Loss: {avg_train_loss:.6f}, Val Loss: {avg_val_loss:.6f}")
 
-                #========================================================
-                #---- added by me=
+                #=================================================================================
+                #---- TENSORBOARD GRAPHING
+                # added by AZ=
+                # ============================================================================== 
+                # Why: We need to see if the model is overfitting by plotting Training Loss 
+                #      vs Validation Loss over time.
+                # How: We push the averaged loss metrics to the SummaryWriter at the end 
+                #      of every epoch. We use `epoch + 1` so the graph's X-axis perfectly 
+                #      matches the human-readable 1-based epoch numbers in the terminal.
+                # ==============================================================================
                 self.tb_writer.add_scalar("Loss/train", avg_train_loss, epoch + 1)
                 self.tb_writer.add_scalar("Loss/val", avg_val_loss, epoch + 1)
-
-                #========================================================
+                #====================================================================================
 
                 # Save models based on validation loss (only on rank 0)
                 if is_main_process():
@@ -1333,14 +1372,21 @@ class SAM3TrainerNative:
         if self.multi_gpu:
             cleanup_distributed()
         
-        #===============================================
-        #---- added by me=
+        #=================================================================================
+        #---- GRACEFUL FILE CLOSING
+        # added by AZ=
+        # ==============================================================================
+        # Why: If we don't explicitly close the TensorBoard writer, the final few bytes 
+        #      of graphing data might stay stuck in RAM and never write to the hard drive, 
+        #      corrupting the final epoch on the graph.
+        # ==============================================================================
         self.tb_writer.close()
         # sys.stdout.log is safely closed when the script terminates, 
         # but you can explicitly close it if desired:
+        # Safely check if our custom logger exists, and cleanly close the text file
         if hasattr(sys.stdout, "log"):
             sys.stdout.log.close()
-        #===============================================
+        #=================================================================================
 
 
 def launch_distributed_training(args):

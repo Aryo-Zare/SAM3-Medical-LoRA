@@ -76,5 +76,5 @@ evaluation:
 
 hardware:
   device: "cuda"
-  dataloader_pin_memory: true
+  dataloader_pin_memory: True
   use_compile: false         # false for Windows - compile fails on Win

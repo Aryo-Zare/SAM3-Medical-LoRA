@@ -717,7 +717,16 @@ def create_coco_gt_per_prompt(dataset, eval_units, mask_resolution=288):
         })
 
         if src_idx not in datapoint_cache:
-            datapoint_cache[src_idx] = dataset[src_idx]
+            # datapoint_cache[src_idx] = dataset[src_idx]
+            # --- CUSTOM FIX: MAP COCO IMAGE ID TO PYTHON LIST INDEX ---
+            try:
+                # Find exactly where this image_id sits in the dataset's list
+                correct_idx = dataset.image_ids.index(src_idx)
+                datapoint_cache[src_idx] = dataset[correct_idx]
+            except (ValueError, AttributeError):
+                # Fallback just in case it is already a valid list index
+                datapoint_cache[src_idx] = dataset[src_idx]
+            # ----------------------------------------------------------
         datapoint = datapoint_cache[src_idx]
 
         for obj in datapoint.images[0].objects:
@@ -1151,7 +1160,7 @@ def validate(config_path, weights_path, val_data_dir, num_samples=None,
         batch_size=batch_size,
         shuffle=False,
         collate_fn=collate_fn,
-        num_workers=4,  # Enable parallel data loading
+        num_workers=0,  # Enable parallel data loading  , default : 4
         pin_memory=True  # Faster GPU transfer
     )
 
