@@ -119,7 +119,7 @@ python validate_sam3_lora.py \
 ```
 
 For full cross-species benchmarking against **2D nnU-Net** and **Zero-Shot Base SAM-3 (Text-Prompt & AMG)**, diagnostic false-positive error profiling (fragmentation vs. contextual hallucinations), and statistical testing, please see our companion repository:
-👉 **[`Aryo-Zare/RT_SAM3+LoRA_vs_nnU-Net`](https://github.com/Aryo-Zare/RT_SAM3+LoRA_vs_nnU-Net)**
+👉 **[`Aryo-Zare/RT_SAM3-LoRA_vs_nnU-Net__v2`](https://github.com/Aryo-Zare/RT_SAM3-LoRA_vs_nnU-Net__v2)**
 
 
 ---
